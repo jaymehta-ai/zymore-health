@@ -23,6 +23,13 @@ export async function POST(request: NextRequest) {
     if (!/^[A-Za-z0-9]{20}$/.test(grantId) || !title || summary.length < 10 || !validRecordDate(recordDate)) {
       return NextResponse.json({ error: 'Add a valid permission, title, date, and at least 10 characters of clinical note.' }, { status: 400 });
     }
+    const vitalRanges: Record<string, [number, number]> = { systolicBp: [1, 300], diastolicBp: [1, 200], temperatureC: [20, 50], oxygenSaturation: [0, 100], pulseBpm: [1, 300], respiratoryRate: [1, 100] };
+    const vitals: Record<string, number> = {};
+    for (const [key, [min, max]] of Object.entries(vitalRanges)) {
+      const value = Number(body[key]);
+      if (body[key] === undefined || body[key] === '' || !Number.isFinite(value) || value < min || value > max) return NextResponse.json({ error: `Enter a valid ${key} reading before submitting the clinic record.` }, { status: 400 });
+      vitals[key] = value;
+    }
 
     const { getFirebaseAdminDb } = await import('@/lib/firebaseAdmin');
     const db = getFirebaseAdminDb();
@@ -36,7 +43,8 @@ export async function POST(request: NextRequest) {
     await db.runTransaction(async transaction => {
       const grantSnapshot = await transaction.get(grantRef);
       const grant = grantSnapshot.data();
-      if (!grantSnapshot.exists || grant?.doctor_uid !== user.id || grant.status !== 'active' || Date.parse(grant.expiresAt) <= Date.now() || !Array.isArray(grant.scopes) || !grant.scopes.includes('add_records')) {
+      const grantExpiry = Date.parse(String(grant?.expiresAt || ''));
+      if (!grantSnapshot.exists || grant?.doctor_uid !== user.id || grant.status !== 'active' || !Number.isFinite(grantExpiry) || grantExpiry <= Date.now() || !Array.isArray(grant.scopes) || !grant.scopes.includes('add_records')) {
         throw new Error('This permission does not allow adding clinic records or has expired.');
       }
       patientUid = String(grant.patient_uid);
@@ -52,16 +60,24 @@ export async function POST(request: NextRequest) {
       };
       transaction.create(recordRef, {
         user_id: patientUid,
+        userId: patientUid,
         source: 'clinic',
         simulated: false,
         created_by: user.id,
-        doctor_id: doctorSnapshot.data()?.doctorId,
+        doctor_id: user.id,
+        doctor_display_id: doctorSnapshot.data()?.doctorId || null,
         resource_type: resourceType,
+        type: resourceType,
         title,
-        summary,
+        summary: `Vitals: BP ${vitals.systolicBp}/${vitals.diastolicBp} mmHg; temperature ${vitals.temperatureC} °C; SpO₂ ${vitals.oxygenSaturation}%; pulse ${vitals.pulseBpm} bpm; respiratory rate ${vitals.respiratoryRate}/min.\n\n${summary}`.slice(0, 5000),
         record_date: `${recordDate}T12:00:00.000Z`,
+        date: `${recordDate}T12:00:00.000Z`,
+        clinicalForm: { vitals },
+        vitalSigns: vitals,
         fhir,
         created_at: now,
+        createdAt: now,
+        privacyTier: 'general',
       });
       transaction.create(auditRef, { event: 'clinic_record_added', patient_uid: patientUid, doctor_uid: user.id, doctorId: doctorSnapshot.data()?.doctorId, grant_id: grantId, record_id: recordRef.id, actor_uid: user.id, createdAt: now });
     });

@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
     const snapshot = await ref.get();
     if (!snapshot.exists || snapshot.data()?.verificationStatus !== 'pending') return NextResponse.json({ error: 'This application is no longer pending.' }, { status: 409 });
     const now = new Date().toISOString();
-    await ref.update({ verificationStatus: decision, reviewedAt: now, reviewerUid: user.id });
+    await ref.update({ verificationStatus: decision, reviewedAt: now, reviewerUid: user.id, ...(decision === 'verified' ? { createdByHospital: true, hospitalId: process.env.HOSPITAL_ID || 'zymore-demo-hospital' } : {}) });
     await db.collection('access_audit').add({ event: `doctor_${decision}`, doctor_uid: doctorUid, actor_uid: user.id, createdAt: now });
     return NextResponse.json({ reviewed: true, decision });
   } catch (error) {

@@ -18,13 +18,21 @@ export async function GET(request: NextRequest, context: { params: Promise<{ rec
 
     const grantId = request.nextUrl.searchParams.get('grantId');
     let actorIsOwner = record.user_id === user.id;
+    if (record.privacyTier === 'locked') {
+      const sessionToken = request.headers.get('x-vault-session') || '';
+      const session = /^[a-f0-9]{64}$/.test(sessionToken) ? await db.collection('vault_sessions').doc(sessionToken).get() : null;
+      const sessionExpiry = Date.parse(String(session?.data()?.expiresAt || ''));
+      const validVaultSession = Boolean(session?.exists && session?.data()?.userId === record.user_id && record.user_id === user.id && Number.isFinite(sessionExpiry) && sessionExpiry > Date.now());
+      if (!validVaultSession) return NextResponse.json({ error: 'Unlock your Zero-AI Vault before opening this file.' }, { status: 403 });
+    }
     let authorizedGrantId = '';
     let doctorId: string | undefined;
     if (!actorIsOwner && grantId && /^[A-Za-z0-9]{20}$/.test(grantId)) {
       const doctorSnapshot = await db.collection('doctor_profiles').doc(user.id).get();
       const grantSnapshot = await db.collection('access_grants').doc(grantId).get();
       const grant = grantSnapshot.data();
-      if (doctorSnapshot.data()?.verificationStatus === 'verified' && grant?.doctor_uid === user.id && grant.patient_uid === record.user_id && grant.status === 'active' && Date.parse(grant.expiresAt) > Date.now() && Array.isArray(grant.scopes) && grant.scopes.includes('records')) {
+      const grantExpiry = Date.parse(String(grant?.expiresAt || ''));
+      if (record.privacyTier !== 'locked' && (record.privacyTier !== 'private' || grant?.scopes?.includes('private_records')) && doctorSnapshot.data()?.verificationStatus === 'verified' && grant?.doctor_uid === user.id && grant.patient_uid === record.user_id && grant.status === 'active' && Number.isFinite(grantExpiry) && grantExpiry > Date.now() && Array.isArray(grant.scopes) && grant.scopes.includes('records')) {
         actorIsOwner = true;
         authorizedGrantId = grantId;
         doctorId = String(doctorSnapshot.data()?.doctorId || '');
@@ -41,7 +49,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ rec
     if (authorizedGrantId) {
       const finalGrant = await db.collection('access_grants').doc(authorizedGrantId).get();
       const grant = finalGrant.data();
-      if (grant?.doctor_uid !== user.id || grant.patient_uid !== record.user_id || grant.status !== 'active' || Date.parse(grant.expiresAt) <= Date.now()) return NextResponse.json({ error: 'Patient access was revoked or expired.' }, { status: 403 });
+      const grantExpiry = Date.parse(String(grant?.expiresAt || ''));
+      if (grant?.doctor_uid !== user.id || grant.patient_uid !== record.user_id || grant.status !== 'active' || !Number.isFinite(grantExpiry) || grantExpiry <= Date.now()) return NextResponse.json({ error: 'Patient access was revoked or expired.' }, { status: 403 });
     }
     const fileName = String(record.file_name || 'health-record').replace(/[^\x20-\x7E]/g, '_').replace(/[\r\n"\\/]/g, '_').slice(0, 120);
     const contentType = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(String(record.content_type)) ? String(record.content_type) : 'application/octet-stream';

@@ -2,13 +2,27 @@
   "name": "zymore-health",
   "private": true,
   "version": "1.0.0",
-  "workspaces": ["apps/web"],
+  "workspaces": [
+    "apps/web",
+    "apps/patient-app",
+    "apps/hospital-emr",
+    "apps/doctor-portal"
+  ],
   "scripts": {
     "dev": "npm run dev -w @zymore/web",
     "build": "npm run build -w @zymore/web",
     "start": "npm run start -w @zymore/web",
-    "check": "npm run check -w @zymore/web"
+    "check": "npm run check -w @zymore/web",
+    "dev:all": "concurrently -n patient,emr,doctor -c cyan,yellow,green \"npm run dev -w @zymore/patient-app\" \"npm run dev -w @zymore/hospital-emr\" \"npm run dev -w @zymore/doctor-portal\""
   },
-  "engines": { "node": "24.x" },
-  "overrides": { "@grpc/grpc-js": "1.14.7" }
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "concurrently": "^9.0.0"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.14.7"
+  }
 }

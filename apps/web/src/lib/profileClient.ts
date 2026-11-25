@@ -1,7 +1,9 @@
 import type { User } from '@firebase/auth';
 
 export async function getPostAuthPath(user: User) {
-  const token = await user.getIdToken();
+  // Signup can reach this immediately after Firebase creates the account.
+  // Force a fresh token so the profile API never receives a stale cached ID token.
+  const token = await user.getIdToken(true);
   const response = await fetch('/api/profile', {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',

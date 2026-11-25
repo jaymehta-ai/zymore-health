@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/serverAuth';
 import { analyzeHealth, type HealthAnalysis } from '@/lib/gemini';
+import { languageName } from '@/lib/patientLanguages';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -15,21 +16,47 @@ function calculateAge(dateOfBirth: string) {
   return age;
 }
 
+function anonymizeClinicalText(value: unknown, identifiers: string[]) {
+  let text = typeof value === 'string' ? value : '';
+  for (const identifier of identifiers.filter(item => item.length >= 3)) {
+    text = text.replace(new RegExp(identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[redacted]');
+  }
+  return text
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted email]')
+    .replace(/\b(?:\+?\d[\d ()-]{8,}\d)\b/g, '[redacted phone]')
+    .replace(/\b(?:ABHA|Aadhaar|Aadhar)(?:\s*(?:ID|number|no\.?))?\s*[:#-]?\s*[A-Z0-9-]{6,}\b/gi, '[redacted health ID]');
+}
+
 export async function GET(request: NextRequest) {
   const { user, response } = await requireUser(request);
   if (response || !user) return response;
+  const deferSummary = request.nextUrl.searchParams.get('cached') === '1';
 
   try {
     const { getFirebaseAdminDb } = await import('@/lib/firebaseAdmin');
     const db = getFirebaseAdminDb();
-    const profileSnapshot = await db.collection('user_profiles').doc(user.id).get();
+    const [profileSnapshot, canonicalRecords, legacyRecords] = await Promise.all([
+      db.collection('user_profiles').doc(user.id).get(),
+      db.collection('health_records').where('user_id', '==', user.id).get(),
+      db.collection('health_records').where('userId', '==', user.id).get(),
+    ]);
     const profile = profileSnapshot.data();
     if (!profile?.isComplete) return NextResponse.json({ needsOnboarding: true }, { status: 409 });
 
-    const savedRecords = await db.collection('health_records').where('user_id', '==', user.id).get();
-    const savedRecordData: Array<Record<string, unknown> & { id: string }> = savedRecords.docs.map(document => ({ id: document.id, ...document.data() }));
+    const savedRecords = new Map([...canonicalRecords.docs, ...legacyRecords.docs].map(document => [document.id, document] as const));
+    const savedRecordData: Array<Record<string, unknown> & { id: string }> = [...savedRecords.values()].map(document => ({ id: document.id, ...document.data() }));
+    const archiveAfterDays = Math.max(1, Number(process.env.RECORD_ARCHIVE_AFTER_DAYS || 365));
+    const archiveCutoff = Date.now() - archiveAfterDays * 86400000;
+    const newlyArchived = savedRecordData.filter(record => record.archiveTier !== 'archive' && Date.parse(String(record.record_date || record.created_at || '')) < archiveCutoff).slice(0, 450);
+    if (newlyArchived.length) {
+      const archiveBatch = db.batch();
+      const archivedAt = new Date().toISOString();
+      for (const record of newlyArchived) archiveBatch.update(db.collection('health_records').doc(record.id), { archiveTier: 'archive', archivedAt });
+      await archiveBatch.commit();
+    }
+    const storageBytesUsed = profile.storageBytesUsed === undefined ? savedRecordData.reduce((sum, record) => sum + Number(record.file_size || 0), 0) : Number(profile.storageBytesUsed || 0);
     const records = savedRecordData
-      .filter(record => record.source === 'user' || record.source === 'clinic' || record.source === 'mock_abdm')
+      .filter(record => record.privacyTier !== 'locked' && (record.source === 'user' || record.source === 'patient' || record.source === 'clinic' || record.source === 'mock_abdm'))
       .map(record => ({
         id: record.id,
         resourceType: String(record.resource_type || 'Document'),
@@ -38,24 +65,38 @@ export async function GET(request: NextRequest) {
         summary: String(record.summary || 'Health record provided by you.'),
         source: String(record.source || 'user'),
         simulated: record.simulated === true,
+        aiEnabled: record.aiEnabled !== false,
+        archiveTier: record.archiveTier === 'archive' || Date.now() - Date.parse(String(record.record_date || record.created_at || '')) > archiveAfterDays * 86400000 ? 'archive' : 'standard',
+        archivedAt: record.archivedAt || (Date.parse(String(record.record_date || record.created_at || '')) < archiveCutoff ? new Date().toISOString() : null),
         fileName: typeof record.file_name === 'string' ? record.file_name : null,
         filePath: typeof record.file_path === 'string' ? record.file_path : null,
+        clinicalForm: record.clinicalForm || null,
+        vitalSigns: record.vitalSigns || null,
+        hospitalAmendments: Array.isArray(record.hospitalAmendments) ? record.hospitalAmendments : [],
         ocrExtraction: record.ocr_extraction && typeof record.ocr_extraction === 'object' ? record.ocr_extraction : null,
         fhir: record.fhir || null,
       })).sort((left, right) => left.id.localeCompare(right.id));
 
-    const clinicalRecords = records.filter(record => record.source !== 'user' || record.summary.trim().length > 0);
+    const clinicalRecords = records.filter(record => (record.aiEnabled || (record.source === 'clinic' && profile.aiConsent === true)) && (record.source !== 'user' || record.summary.trim().length > 0));
+    const pii = [String(profile.displayName || ''), String(user.id || ''), String(profile.abhaNumber || '')];
     const clinicalInput = {
       selfReported: {
-        allergies: profile.allergies || '',
-        medicalHistory: profile.medicalHistory || '',
-        dentalHistory: profile.dentalHistory || '',
-        currentTreatments: profile.currentTreatments || '',
+        allergies: anonymizeClinicalText(profile.allergies, pii),
+        medicalHistory: anonymizeClinicalText(profile.medicalHistory, pii),
+        dentalHistory: anonymizeClinicalText(profile.dentalHistory, pii),
+        currentTreatments: anonymizeClinicalText(profile.currentTreatments, pii),
       },
-      records: clinicalRecords.map(({ id, resourceType, title, date, summary, source, simulated, fhir }) => ({ id, resourceType, title, date, summary, source, simulated, fhir })),
+      records: clinicalRecords.map(({ resourceType, title, date, summary, simulated }) => ({
+        resourceType,
+        title: anonymizeClinicalText(title, pii),
+        date,
+        summary: anonymizeClinicalText(summary, pii),
+        simulated,
+      })),
     };
     const hasClinicalContext = Object.values(clinicalInput.selfReported).some(value => value.trim().length > 0) || clinicalRecords.length > 0;
-    const summaryInput = { clinicalInput, allowMarketplace: profile.marketplaceConsent === true };
+    const summaryLanguage = String(profile.preferredLanguage || 'en');
+    const summaryInput = { clinicalInput, allowMarketplace: profile.marketplaceConsent === true, language: summaryLanguage };
     const inputHash = createHash('sha256').update(JSON.stringify(summaryInput)).digest('hex');
     const insightRef = db.collection('ai_insights').doc(user.id);
     const insightSnapshot = await insightRef.get();
@@ -72,7 +113,7 @@ export async function GET(request: NextRequest) {
     let aiPending = false;
     let summaryStale = false;
 
-    if (!cacheMatches && profile.aiConsent === true && hasClinicalContext && process.env.GEMINI_API_KEY) {
+    if (!deferSummary && !cacheMatches && profile.aiConsent === true && hasClinicalContext && process.env.GEMINI_API_KEY) {
       const lockRef = db.collection('ai_summary_locks').doc(user.id);
       try {
         const claim = await db.runTransaction(async transaction => {
@@ -93,12 +134,13 @@ export async function GET(request: NextRequest) {
           analysis = await analyzeHealth({
             ...clinicalInput,
             note: 'Records marked simulated are demo-only FHIR data and must be described as simulated, not as verified patient history.',
-          }, profile.marketplaceConsent === true && records.some(record => record.source === 'clinic' && !record.simulated));
+          }, profile.marketplaceConsent === true && records.some(record => record.source === 'clinic' && !record.simulated), languageName(summaryLanguage));
           if (analysis) {
             const newInsight = {
               user_id: user.id,
               ...analysis,
               input_hash: inputHash,
+              language: summaryLanguage,
               generated_at: new Date().toISOString(),
               is_demo: records.some(record => record.simulated),
             };
@@ -127,13 +169,17 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    if (!analysis && savedInsight?.patient_summary && profile.aiConsent === true && hasClinicalContext) {
+    const cachedSummaryLanguage = typeof savedInsight?.language === 'string' ? savedInsight.language : 'en';
+    if (!analysis && savedInsight?.patient_summary && profile.aiConsent === true && hasClinicalContext && cachedSummaryLanguage === summaryLanguage) {
       analysis = {
         patient_summary: String(savedInsight.patient_summary),
         clinical_tags: Array.isArray(savedInsight.clinical_tags) ? savedInsight.clinical_tags : [],
         marketplace_actions: Array.isArray(savedInsight.marketplace_actions) ? savedInsight.marketplace_actions : [],
       };
       summaryStale = !cacheMatches;
+    } else if (!analysis && savedInsight?.patient_summary && profile.aiConsent === true && hasClinicalContext) {
+      // Never show an old-language cached summary as if it were translated.
+      summaryStale = true;
     }
 
     const profileRecords = [
@@ -142,6 +188,7 @@ export async function GET(request: NextRequest) {
       ['Past health issues', profile.medicalHistory],
       ['Dental history', profile.dentalHistory],
       ['Current treatment', profile.currentTreatments],
+      ['Allergies', profile.allergies],
     ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0)
       .map(([title, summary]) => ({ resourceType: 'SelfReported', title, date: String(profile.updatedAt), summary, source: 'user', simulated: false, id: `profile-${title}` }));
 
@@ -150,14 +197,19 @@ export async function GET(request: NextRequest) {
       profile: {
         displayName: profile.displayName,
         age: calculateAge(profile.dateOfBirth),
+        gender: profile.gender || 'Not provided',
         heightCm: profile.heightCm,
         weightKg: profile.weightKg,
         bloodGroup: profile.bloodGroup,
         allergies: profile.allergies || '',
         emergencyContact: profile.emergencyContact || '',
         hasAbha: profile.hasAbha,
+        abhaStatus: profile.abhaStatus || 'self_reported',
         aiConsent: profile.aiConsent === true,
         documentOcrConsent: profile.documentOcrConsent === true,
+        storageBytesUsed,
+        storageQuotaBytes: Number(profile.storageQuotaBytes || 10 * 1024 * 1024),
+        preferredLanguage: String(profile.preferredLanguage || 'en'),
       },
       summary: analysis?.patient_summary || null,
       clinical_tags: analysis?.clinical_tags || [],

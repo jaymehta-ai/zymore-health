@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
+﻿@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
 :root { --ink:#18334a; --muted:#718297; --line:#e7edf1; --teal:#0c897d; }
 * { box-sizing:border-box; }
 body { margin:0; color:var(--ink); background:#f6f9fb; font-family:'DM Sans',sans-serif; }
@@ -107,6 +107,12 @@ h1,h2,h3 { font-family:Manrope,sans-serif; letter-spacing:-.55px; }
 .doctor-record p { font-size:11px;line-height:1.55;color:#62768a; }
 .doctor-record .demo-label { margin-left:8px; }
 .clinic-record-form { display:grid;gap:12px;max-width:480px; }
+.vitals-fieldset { border:1px solid var(--line);border-radius:12px;padding:12px;margin:0; }
+.vitals-fieldset legend { padding:0 5px;color:#40586c;font-size:12px;font-weight:700; }
+.vitals-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px; }
+@media(max-width:620px){.vitals-grid{grid-template-columns:1fr}}
+.voice-dictation { display:grid;gap:8px; }
+.voice-dictation .form-field { margin:0;max-width:240px; }
 .clinic-record-form .form-field { margin:0; }
 .clinic-record-form .primary { margin-top:3px; }
 .review-actions { display:flex;gap:10px;margin-top:14px; }
@@ -164,3 +170,36 @@ h1,h2,h3 { font-family:Manrope,sans-serif; letter-spacing:-.55px; }
 .ice-footer { padding:12px 22px;background:#fbfcfd;border-top:1px solid var(--line);text-align:center; }
 .ice-footer small { color:#8c9ba8;font-size:10px; }
 
+.lab-variance-list { margin:12px 0;padding:12px;border:1px solid #e5ebef;border-radius:10px;background:#fbfcfd; }
+.lab-variance-list h4 { margin:0 0 8px;font-size:12px;color:#39546b; }
+.lab-variance-list>p { margin:8px 0 0;font-size:10px;color:#81909f; }
+.lab-variance { display:grid;grid-template-columns:1.2fr .8fr 1fr auto;gap:8px;align-items:center;padding:8px 10px;margin:5px 0;border-radius:7px;background:#f0f7f4;color:#345d50;font-size:11px; }
+.lab-variance.high,.lab-variance.low { background:#fff4df;color:#8a601d; }
+.lab-variance.critical { background:#fff0ef;color:#9b3935; }
+.lab-variance b { font-size:9px;letter-spacing:.3px; }
+@media(max-width:620px){.lab-variance{grid-template-columns:1fr 1fr}.lab-variance span:nth-child(3){grid-column:1/-1}}
+.radio-option{min-height:42px;background:#fff;font:inherit;text-align:left;touch-action:manipulation;-webkit-tap-highlight-color:transparent}.radio-option.selected{border-color:#138a80;background:#f0f8f6;color:#17665f}.radio-indicator{width:15px;height:15px;flex:0 0 15px;border:1px solid #82928f;border-radius:50%;display:grid;place-items:center}.radio-option.selected .radio-indicator{border-color:#138a80}.radio-indicator>span{width:7px;height:7px;border-radius:50%;background:#138a80}
+
+/* Patient home follows the compact mobile-first review design. */
+.patient-app-shell{width:min(100% - 32px,430px);height:min(880px,calc(100vh - 32px));min-height:640px;margin:16px auto;display:flex;flex-direction:column;overflow:hidden;border:1px solid #d9e7e3;border-radius:30px;background:#f7faf8;box-shadow:0 22px 70px rgba(24,51,56,.16)}
+.patient-app-shell .topbar{height:62px;min-height:62px;padding:0 14px;border-bottom:1px solid #e2e9e7}
+.patient-app-shell .brand{font-size:15px;gap:7px;white-space:nowrap}
+.patient-app-shell .brand-mark{width:30px;height:30px;border-radius:10px}
+.patient-app-shell .top-right{gap:7px}
+.patient-app-shell .top-right .secure,.patient-app-shell .top-right .top-link,.patient-app-shell .avatar{display:none}
+.patient-app-shell .top-right .input{width:94px!important;min-width:0;height:31px}
+.patient-app-shell .top-right .signout-button{padding:6px 7px;font-size:10px}
+.patient-app-main{flex:1;min-height:0;width:100%;max-width:none;margin:0;padding:20px 16px 28px;overflow-y:auto;scroll-behavior:smooth}
+.patient-app-main .welcome{align-items:flex-start;margin-bottom:15px}
+.patient-app-main .welcome h1{font-size:22px}
+.patient-app-main .welcome p{font-size:12px}
+.patient-app-main .date-pill{display:none}
+.patient-app-main .profile-strip{gap:11px;padding:13px}
+.patient-app-main .profile-fact{min-width:76px}
+.patient-app-main .patient-summary{padding:16px}
+.patient-app-main .section{scroll-margin-top:12px}
+.patient-bottom-nav{height:64px;min-height:64px;display:flex;align-items:center;justify-content:space-around;padding:0 7px;border-top:1px solid #e2e9e7;background:#fff;z-index:2}
+.patient-bottom-nav a{display:flex;min-width:58px;flex-direction:column;align-items:center;gap:4px;color:#778887;text-decoration:none;font-size:9px;font-weight:650}
+.patient-bottom-nav a.active,.patient-bottom-nav a:hover{color:#087e78}
+.patient-bottom-nav a.active{font-weight:800}
+@media(max-width:500px){.patient-app-shell{width:100%;height:100dvh;min-height:0;margin:0;border:0;border-radius:0;box-shadow:none}.patient-app-shell .topbar{padding:0 13px}.patient-app-main{padding:18px 15px 25px}}

@@ -4,7 +4,7 @@ import { requireUser } from '@/lib/serverAuth';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const allowedScopes = new Set(['profile', 'history', 'records', 'add_records']);
+const allowedScopes = new Set(['profile', 'history', 'records', 'private_records', 'add_records', 'manage_prescriptions']);
 
 export async function GET(request: NextRequest) {
   const { user, response } = await requireUser(request);
@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     const doctorId = typeof body.doctorId === 'string' ? body.doctorId.trim().toUpperCase() : '';
     const requestedScopes = Array.isArray(body.scopes) ? body.scopes.filter((scope: unknown): scope is string => typeof scope === 'string' && allowedScopes.has(scope)) : [];
     const hours = Number(body.hours);
-    if (!doctorId || requestedScopes.length === 0 || !Number.isInteger(hours) || hours < 1 || hours > 168 || body.confirmed !== true) {
+    if (!doctorId || requestedScopes.length === 0 || (requestedScopes.includes('private_records') && !requestedScopes.includes('records')) || (requestedScopes.includes('manage_prescriptions') && !requestedScopes.includes('records')) || !Number.isInteger(hours) || hours < 1 || hours > 168 || body.confirmed !== true) {
       return NextResponse.json({ error: 'Choose a doctor, information to share, and an access duration of 1 to 168 hours.' }, { status: 400 });
     }
 

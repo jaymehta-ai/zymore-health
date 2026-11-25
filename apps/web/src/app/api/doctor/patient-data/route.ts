@@ -26,7 +26,8 @@ export async function GET(request: NextRequest) {
     const grantRef = db.collection('access_grants').doc(grantId);
     const grantSnapshot = await grantRef.get();
     const grant = grantSnapshot.data();
-    if (!grantSnapshot.exists || grant?.doctor_uid !== user.id || grant.status !== 'active' || Date.parse(grant.expiresAt) <= Date.now()) {
+    const grantExpiry = Date.parse(String(grant?.expiresAt || ''));
+    if (!grantSnapshot.exists || grant?.doctor_uid !== user.id || grant.status !== 'active' || !Number.isFinite(grantExpiry) || grantExpiry <= Date.now()) {
       return NextResponse.json({ error: 'This patient permission is unavailable or has expired.' }, { status: 403 });
     }
 
@@ -35,6 +36,7 @@ export async function GET(request: NextRequest) {
     if (!profile) return NextResponse.json({ error: 'Patient profile is unavailable.' }, { status: 404 });
     const scopes = new Set<string>(grant.scopes || []);
     const patient: Record<string, unknown> = {};
+    patient.voiceTranscriptionConsent = profile.voiceTranscriptionConsent === true;
     if (scopes.has('profile')) {
       patient.profile = {
         displayName: profile.displayName,
@@ -59,15 +61,24 @@ export async function GET(request: NextRequest) {
       patient.allergies = profile.allergies || '';
       patient.emergencyContact = profile.emergencyContact || '';
     }
+    if (profile.aiConsent === true && (scopes.has('history') || scopes.has('records'))) {
+      const insight = await db.collection('ai_insights').doc(grant.patient_uid).get();
+      const summary = String(insight.data()?.patient_summary || '');
+      if (summary) {
+        patient.aiSummary = summary;
+        patient.aiSummaryGeneratedAt = insight.data()?.generated_at || null;
+      }
+    }
     if (scopes.has('records')) {
       const records = await db.collection('health_records').where('user_id', '==', grant.patient_uid).get();
       const storedRecords: Array<Record<string, unknown> & { id: string }> = records.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      patient.records = storedRecords.filter(record => ['user', 'clinic', 'mock_abdm'].includes(String(record.source))).map(record => ({ id: record.id, resource_type: record.resource_type, title: record.title, record_date: record.record_date, summary: record.summary, file_name: record.file_name || null, simulated: record.simulated === true, source: record.source, fhir: record.fhir || null }));
+      patient.records = storedRecords.filter(record => record.privacyTier !== 'locked' && (record.privacyTier !== 'private' || scopes.has('private_records')) && ['user', 'patient', 'clinic', 'mock_abdm'].includes(String(record.source))).map(record => ({ id: record.id, resource_type: record.resource_type, title: record.title, record_date: record.record_date, summary: record.summary, file_name: record.file_name || null, simulated: record.simulated === true, archiveTier: record.archiveTier || 'standard', archivedAt: record.archivedAt || null, source: record.source, ocr_extraction: record.ocr_extraction || null, fhir: record.fhir || null }));
     }
 
     await db.collection('access_audit').add({ event: 'patient_data_viewed', patient_uid: grant.patient_uid, doctor_uid: user.id, doctorId: doctor.data()?.doctorId, grant_id: grantId, scopes: [...scopes], actor_uid: user.id, createdAt: new Date().toISOString() });
     const finalGrant = await grantRef.get();
-    if (finalGrant.data()?.status !== 'active' || Date.parse(finalGrant.data()?.expiresAt || '') <= Date.now()) return NextResponse.json({ error: 'Access was revoked or expired.' }, { status: 403 });
+    const finalExpiry = Date.parse(String(finalGrant.data()?.expiresAt || ''));
+    if (!finalGrant.exists || finalGrant.data()?.status !== 'active' || !Number.isFinite(finalExpiry) || finalExpiry <= Date.now()) return NextResponse.json({ error: 'Access was revoked or expired.' }, { status: 403 });
     return NextResponse.json({ patient, grant: { id: grantId, scopes: [...scopes], expiresAt: grant.expiresAt } });
   } catch (error) {
     console.error('Authorized patient data read failed:', error instanceof Error ? error.message : 'unknown error');

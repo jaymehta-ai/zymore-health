@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { FieldValue } from 'firebase-admin/firestore';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser } from '@/lib/serverAuth';
 import { extractHealthDocument } from '@/lib/gemini';
@@ -6,7 +7,7 @@ import { extractHealthDocument } from '@/lib/gemini';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const allowedTypes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
 const allowedRecordTypes = new Set(['Lab result', 'Prescription', 'Discharge summary', 'Imaging', 'Vaccination', 'Other document']);
 
@@ -28,6 +29,8 @@ export async function POST(request: NextRequest) {
   const { user, response } = await requireUser(request);
   if (response || !user) return response;
   let storagePath = '';
+  let reservedBytes = 0;
+  let reservedProfileRef: FirebaseFirestore.DocumentReference | null = null;
   try {
     const form = await request.formData();
     const file = form.get('file');
@@ -37,7 +40,7 @@ export async function POST(request: NextRequest) {
     const resourceType = allowedRecordTypes.has(requestedType) ? requestedType : 'Other document';
     const recordDate = String(form.get('recordDate') || '');
     if (!(file instanceof File) || !title || !validRecordDate(recordDate)) return NextResponse.json({ error: 'Add a title, valid date, and PDF or image file.' }, { status: 400 });
-    if (!allowedTypes.has(file.type) || file.size < 1 || file.size > MAX_FILE_BYTES) return NextResponse.json({ error: 'Choose a PDF, JPEG, PNG, or WebP file up to 4 MB.' }, { status: 400 });
+    if (!allowedTypes.has(file.type) || file.size < 1 || file.size > MAX_FILE_BYTES) return NextResponse.json({ error: 'Choose a PDF, JPEG, PNG, or WebP file up to 10 MB.' }, { status: 400 });
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (!validFileSignature(file.type, bytes)) return NextResponse.json({ error: 'The file contents do not match the selected document type.' }, { status: 400 });
 
@@ -48,6 +51,17 @@ export async function POST(request: NextRequest) {
     const profile = await db.collection('user_profiles').doc(user.id).get();
     const profileData = profile.data();
     if (!profileData?.isComplete) return NextResponse.json({ error: 'Complete your health profile first.' }, { status: 409 });
+    const legacyRecords = profileData.storageBytesUsed === undefined ? await db.collection('health_records').where('user_id', '==', user.id).get() : null;
+    const legacyUsage = legacyRecords?.docs.reduce((total, doc) => total + Number(doc.data().file_size || 0), 0) || 0;
+    const profileRef = db.collection('user_profiles').doc(user.id);
+    await db.runTransaction(async transaction => {
+      const latest = await transaction.get(profileRef);
+      const currentUsage = Number(latest.data()?.storageBytesUsed ?? legacyUsage);
+      const quota = 10 * 1024 * 1024;
+      if (currentUsage + file.size > quota) throw new Error('STORAGE_QUOTA_EXCEEDED');
+      transaction.set(profileRef, { storageBytesUsed: currentUsage + file.size, storageQuotaBytes: quota }, { merge: true });
+    });
+    reservedBytes = file.size; reservedProfileRef = profileRef;
     const documentOcrConsent = profileData.documentOcrConsent === true;
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
     if (!summary && (!documentOcrConsent || !geminiConfigured)) return NextResponse.json({ error: 'Add a short note, or enable document OCR consent and configure Gemini so the file can be read.' }, { status: 400 });
@@ -79,6 +93,8 @@ export async function POST(request: NextRequest) {
         file_path: storagePath,
         content_type: file.type,
         file_size: file.size,
+        archiveTier: 'standard',
+        archivedAt: null,
         ocr_extraction: { status: ocrStatus },
         created_at: createdAt,
       });
@@ -86,11 +102,12 @@ export async function POST(request: NextRequest) {
       await storage.send(new DeleteObjectCommand({ Bucket: bucketName, Key: storagePath })).catch(() => undefined);
       throw error;
     }
+    reservedBytes = 0;
 
     let finalOcrStatus = ocrStatus;
     if (documentOcrConsent && geminiConfigured) {
       try {
-        const extraction = await extractHealthDocument(bytes, file.type);
+        const extraction = await extractHealthDocument(bytes, file.type, resourceType === 'Lab result');
         await recordRef.update({ ocr_extraction: { status: 'needs_review', ...extraction, generated_at: new Date().toISOString() } });
         finalOcrStatus = 'needs_review';
       } catch (error) {
@@ -101,6 +118,8 @@ export async function POST(request: NextRequest) {
     }
     return NextResponse.json({ record: { id: recordRef.id, title, summary, resourceType, date: `${recordDate}T12:00:00.000Z`, fileName: file.name, source: 'user', ocrStatus: finalOcrStatus } }, { status: 201 });
   } catch (error) {
+    if (reservedBytes && reservedProfileRef) await reservedProfileRef.update({ storageBytesUsed: FieldValue.increment(-reservedBytes) }).catch(() => undefined);
+    if (error instanceof Error && error.message === 'STORAGE_QUOTA_EXCEEDED') return NextResponse.json({ error: 'Your 10 MB storage quota is full. Remove an existing file to upload another.' }, { status: 413 });
     console.error('Health record upload failed:', error instanceof Error ? error.message : 'unknown error');
     return NextResponse.json({ error: 'Could not save the record. Check the Supabase Storage configuration and try again.' }, { status: 500 });
   }
@@ -154,6 +173,8 @@ export async function DELETE(request: NextRequest) {
       await client.send(new DeleteObjectCommand({ Bucket: bucketName, Key: record.file_path }));
     }
     await recordRef.delete();
+    const size = Number(record?.file_size || 0);
+    if (size > 0) await db.collection('user_profiles').doc(user.id).update({ storageBytesUsed: FieldValue.increment(-size) }).catch(() => undefined);
     return NextResponse.json({ deleted: true });
   } catch (error) {
     console.error('Health record deletion failed:', error instanceof Error ? error.message : 'unknown error');
